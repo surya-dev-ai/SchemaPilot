@@ -1,5 +1,191 @@
 # SchemaPilot TODO
 
+## Current roadmap and verified status — 8 November 2026
+
+This revised 12-phase delivery sequence is authoritative for current work. It
+reflects the agreed engineering roadmap supplied by the project owner. Older
+phase labels in dated execution notes and in earlier planning documents are
+superseded historical labels; the notes remain below for traceability and are
+not the current phase map. No Phase 13 is part of this roadmap.
+
+| # | Phase | Status | Verified position |
+|---|---|---|---|
+| 1 | Foundation and local developer experience | **Completed** | Backend/frontend foundations, local setup, database conventions and developer checks are present. |
+| 2 | Demo database and source onboarding | **Completed** | The agreed demo bookstore schema, deterministic seed and guarded setup are implemented. SQL schema upload is deferred and is not claimed complete. |
+| 3 | Schema inspection and snapshots | **Completed** | Read-only metadata inspection and schema fingerprints cover database structure and relationships. |
+| 4 | Natural-language request and structured planning | **Completed** | Validated structured planning and deterministic fallback are implemented. |
+| 5 | Impact analysis and deterministic risk | **Completed** | Dependency-aware rules, evidence and blocking behavior are implemented and tested. |
+| 6 | Migration artifact generation | **Completed** | Reviewable SQL/Alembic artifacts, checksums and reversibility metadata are generated; generation does not apply them to a target. |
+| 7 | Human approval and rejection | **Completed** | Subphases 7A–7F cover human review decisions, persistence and binding to the reviewed migration and evidence; completion is supported by existing test evidence. |
+| 8 | Dedicated target database setup | **Completed** | Subphases 8A–8C provisioned the separate target and implemented target identity verification and read-only inspection. |
+| 9 | Target backup and recovery | **Completed** | Subphases 9A–9C delivered independent backup, checksum/manifest validation, isolated restore and recovery verification. |
+| 10 | Controlled target execution | **Completed** | 10A–10K delivered: preflight, ledger, restricted DDL, atomic orchestration, opaque target-reference registration, opt-in ownership model (disposable-guarded), gated apply route. Acceptance tests lock fail-closed default (`TARGET_EXECUTION_ENABLED=false`). Persistent-target script apply remains an explicit operator opt-in outside the phase claim. |
+| 11 | Target verification and final acceptance | **Completed** | Reconciliation + `POST /api/v1/reconcile/{workflow_id}` with actor-bound audit, outcome classification, and secret redaction. Acceptance tests cover success/failure/manual paths and keep execution disabled. Live persistent-target post-apply remains opt-in after Phase 10 operator provisioning. |
+| 12 | Fixed demo login, logout and authentication decision | **Completed** | Chose fixed local demo account (`AUTH_PROVIDER=demo`) with optional OIDC retained. Login/logout/session/`/auth/me`/health wiring, fail-closed approvals, docs, and focused auth tests are implemented. Live Entra verification remains optional/unverified; demo principals cannot authorize target apply. |
+
+### Current focus and safety boundary
+
+- **Roadmap status:** Phases 1–12 are **Completed**. Remaining work is
+  operational opt-in (enable flags, provision persistent target) — not an open
+  roadmap phase.
+- Phase 10H/10I/10K scripts were verified on disposable PostgreSQL 16 only.
+  Eligible `bookstore` objects must be owned by `schemapilot_execution_owner`.
+  The Phase 10K ownership SCRIPT enforces disposable-only use
+  (`schemapilot_phase10i*`) and has **not** been applied to persistent
+  `schemapilot_target`.
+- **25 December 2026 — Phase 10I LIVE SQL contract (disposable only):**
+  `tests/test_target_execution_phase10i.py` reported **8 passed, 0 failed,
+  0 skipped** against disposable container
+  `schemapilot-phase10i-live-20261225-pg` (PostgreSQL 16.15,
+  `127.0.0.1:58870`, DB `schemapilot_phase10i`, volume
+  `schemapilot_phase10i_live_data_20261225`). Env vars were process-scoped
+  only; `backend/.env` was not modified and
+  `SCHEMAPILOT_TARGET_EXECUTION_ENABLED` remains `false`. The module fixture
+  applied `10g`/`10h`/`10i` scripts and owned only the disposable
+  `bookstore` probe schema — not the persistent target.
+- **25 December 2026 — Phase 10K ownership LIVE verify (disposable only):**
+  On the same disposable container
+  `schemapilot-phase10i-live-20261225-pg` (`127.0.0.1:58870`, DB
+  `schemapilot_phase10i`), confirmed `bookstore` / `phase10i_owned_probe`
+  already present (phase10i fixture style), re-applied
+  `docker/target/10k_bookstore_execution_ownership_v1.sql` (COMMIT ok),
+  proved the SQL prefix guard by creating throwaway DB
+  `schemapilot_phase10k_guard_probe` (refused: name must start with
+  `schemapilot_phase10i`, exit 3) then dropped it, and ran
+  `assert_bookstore_owned_by_execution_owner` against the disposable DSN
+  only (`ASSERT_RESULT=PASS`). No psql/SQLAlchemy traffic to
+  `schemapilot-target-db` / `5436` / `schemapilot_target`. Process-scoped
+  env only; `backend/.env` unchanged;
+  `SCHEMAPILOT_TARGET_EXECUTION_ENABLED=false`. This does **not** claim
+  persistent-target ownership completion.
+- The Phase 10I backup-provider component has real PostgreSQL 16.15
+  archive-and-isolated-restore verification against a synthetic target.
+  Opaque target-reference registration helpers exist; assigning a production
+  reference remains operator configuration.
+- The protected preflight endpoint evaluates persisted server-side evidence;
+  a satisfied preflight is not execution and does not claim a migration ran.
+- `SCHEMAPILOT_TARGET_EXECUTION_ENABLED=false` and
+  `SCHEMAPILOT_ALLOW_APP_MIGRATIONS=false` must remain unchanged.
+- A gated target-execution route exists but remains fail-closed while
+  `SCHEMAPILOT_TARGET_EXECUTION_ENABLED=false`. The 10H/10I scripts have not
+  been provisioned on the persistent target. No generated migration SQL was
+  run against the persistent target.
+
+### Completed capabilities and deferred scope
+
+- The frontend console, frontend/backend integration and optional LLM-assisted
+  interpretation exist as implementation capabilities. They do not replace or
+  rename the revised Phases 10–12.
+- Phase 12 chose dual providers: fixed demo account (`auth_provider=demo`) for
+  local console access, and optional OIDC for organization identity. Demo
+  login/logout, `/auth/me`, health reporting, and fail-closed approvals are
+  implemented. Enable with placeholders from `.env.example` in a private
+  `backend/.env`.
+- The product specification's SQL schema-upload journey was not found in the
+  inspected frontend/backend. It remains deferred; this documentation change
+  does not implement it or claim it complete.
+- The latest security review found no confirmed credential leak. Health and
+  selected error responses have redaction coverage, but application-wide
+  logging and secret-redaction acceptance is not complete. A previously
+  reported Azure key status/rotation question remains owner-side and no secret
+  value is recorded here.
+
+### Historical test evidence — not fresh results
+
+- **3 November 2026:** frontend checks recorded in `docs/frontend.md` report
+  11 tests passed, TypeScript checks passed and the production build passed.
+  The browser acceptance record also documents an evidence/history gap.
+- **Phase 10D historical broader backend regression:** 407 passed, 1 skipped.
+- **8 November 2026, user-run Phase 10D focused regression:**
+  `tests/test_target_execution_phase10.py tests/test_target_execution_api_phase10d.py`
+  reported 49 passed, 2 deprecation warnings, exit code 0. This did not include
+  the Phase 10E PostgreSQL integration module.
+- **8 November 2026, latest Phase 10 verification (user-reported):** the
+  focused Phase 10D command reported 49 passed, 0 failed, with 2 dependency
+  deprecation warnings. Separately, the corrected Phase 10E suite reported 10
+  passed, 0 failed, 0 skipped against the dedicated PostgreSQL 16 test
+  database, with 3 dependency/configuration deprecation warnings. Combined:
+  59 passed across the two runs; this was not one combined pytest invocation.
+- Earlier Phase 10E counts before its test-only correction are superseded by
+  the latest dedicated PostgreSQL result above.
+- **8 November 2026, Phase 10F RED (user-run):** 4 failed, 4 passed, and 2
+  warnings. The failures exposed missing OIDC-scheme enforcement and missing
+  downgrade/checkpoint-recovery evidence validation.
+- **8 November 2026, Phase 10F GREEN (Codex-run):**
+  `tests/test_target_execution_phase10.py tests/test_target_execution_api_phase10d.py tests/test_acceptance_phase12.py tests/test_auth.py tests/test_workflow_store.py tests/test_workflow_review_phase7.py`
+  reported 139 passed, 0 failed, and 2 deprecation warnings (exit code 0).
+  Ruff passed and in-memory syntax compilation passed for the six changed
+  Python files. These are focused regressions, not a full backend suite.
+- **8 November 2026, Phase 10G RED (Codex-run):** 2 expected failures and 7
+  skipped PostgreSQL cases because the new provisioning script/helper and
+  dedicated database were not yet present.
+- **8 November 2026, Phase 10G GREEN (Codex-run):** the isolated PostgreSQL
+  16 ledger suite reported 16 passed. The combined Phase 10G, Phase 10D–10F,
+  auth and workflow regression command reported 155 passed, 10 skipped and 2
+  deprecation warnings (exit code 0). The skips were the Phase 10E PostgreSQL
+  cases because their separate database URL was unavailable. Ruff and syntax
+  compilation passed for the two new Python files. This was not a full backend
+  suite.
+- **8 November 2026, Phase 10H RED (Codex-run):** the PostgreSQL-backed suite
+  reported 24 expected failures before the 10H provisioning function existed.
+- **8 November 2026, Phase 10H GREEN (Codex-run):** the isolated PostgreSQL
+  16.15 suite reported 36 passed, 0 failed, 0 skipped. Coverage includes
+  function ownership/security/search path, role restrictions, forbidden direct
+  DDL/ledger writes, rejected hostile or unsupported operation payloads, four
+  supported typed operations, non-superuser role-escalation denial, and caller
+  transaction commit/rollback. The
+  focused Phase 10D–10G and target inspection/backup regressions reported 145
+  passed, 24 skipped and 2 dependency deprecation warnings. The skipped tests
+  required the separate stopped 10E/10G test databases; neither was started.
+  Ruff and Python compilation passed for the new test file.
+- **Latest secret/error-response review:** `test_workflow_store.py` was
+  reported as 16 passed with 2 deprecation warnings. No production files were
+  changed during that review.
+- **8 November 2026, Phase 10I backup-provider verification (Codex-run):**
+  `tests/test_target_backup_provider_phase10i.py
+  tests/test_target_backup_provider_postgres_phase10i.py` reported 21 passed,
+  including a real PostgreSQL 16.15 custom-format dump, archive checksum and
+  `pg_restore --list` validation, isolated restore, and schema/data/sequence/
+  extension comparisons. Four synthetic test archives were finalized in the
+  protected host backup directory; incomplete staging artifacts were retained.
+  The Phase 9 backup and Phase 10G/10I ledger regression command reported 55
+  passed and 21 skipped because the separate Phase 10G and Phase 10I execution
+  database URL variables were not configured. Ruff, formatting, compilation
+  and `git diff --check` passed. This verifies only the backup-provider
+  component; it does not complete Phase 10I or execute migration SQL.
+- Phase 7–9 completion is supported by the recorded persistence/concurrency,
+  target setup/inspection, and independent backup/restore evidence. These are
+  historical project results, not a fresh test run for this documentation
+  update.
+- The Phase 10F tests above were run for the authorization/evidence change;
+  they are not a fresh full-suite result.
+
+### LLM provider note — 25 December 2026
+
+- Active local LLM provider is **NVIDIA NIM** via `SCHEMAPILOT_LLM_PROVIDER=nvidia`.
+- Live provider interpret smoke and assisted-planner path succeeded with model
+  `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` (structured draft validated;
+  no SQL executed). Health reports `llm_provider=nvidia` when the API is up.
+- Azure remains supported in code as `azure_openai` but is not selected locally.
+- Keys stay in `backend/.env` only; never commit them.
+
+### Remaining work and blockers
+
+1. **Phases 1–12:** recorded **Completed** on the roadmap table above.
+2. **Operational opt-in (not a roadmap phase):** apply 10H/10I/10K to a
+   dedicated target only after explicit operator approval; keep
+   `SCHEMAPILOT_TARGET_EXECUTION_ENABLED=false` and
+   `SCHEMAPILOT_ALLOW_APP_MIGRATIONS=false` until then.
+3. **Deferred:** SQL schema upload remains unimplemented.
+4. Confirm prior Azure key exposure status with its owner without putting any
+   credential in the repository or this document.
+
+**Overall:** The 12-phase roadmap is complete. Safety flags remain false by
+default. Persistent-target provisioning and live gated apply are operator
+opt-in, not open phase work.
+
+## Historical execution log (preserved; its older phase labels are superseded by the current roadmap above)
+
 ## Phase 5 browser acceptance and Phase 4 route-test refresh — 3 November 2026
 
 This newest status supersedes the browser-pending and route-runner-blocked
@@ -505,12 +691,13 @@ This section is the current status and supersedes stale LLM and runtime statemen
 
 **LLM screenshot follow-up (historical):** The request shown was `drop the display_name column from uers`; the actual schema table is `users`. The provider response did not match the app's validated interpretation contract, so the configured deterministic fallback ran and rejected the misspelled table. A later strict-output request received HTTP 400. The provider now retries in JSON mode only when a 400 response identifies the response format/schema as the rejected parameter; server-side Pydantic validation still applies. Validation messages summarize missing or invalid field categories without exposing provider output. The prompt now lists the exact JSON keys and operation fields required. Unknown-table errors suggest close names without correcting them automatically. The migration example now includes the actual `users` table and explicit `text` data type. Mocked regressions passed at that checkpoint. Live provider behavior was subsequently verified on 30 October by one successful AI-assisted plan request; broader live failure handling remains unverified.
 
-## Done through Phase 12
+## Historical Phase 12 checkpoint — superseded by the current roadmap above
 
-- [x] Phases 1–11 — foundation through optional LLM assist
-- [x] Phase 12 — security/acceptance validation; target execution kept disabled
+- [x] At this earlier checkpoint, work was reported through Phases 1–12; this
+  statement is a dated historical claim, not the current completion status.
+- [x] Target execution was kept disabled at that checkpoint.
 
-## Phase 12 deliverables
+### Historical checkpoint deliverables (not current acceptance)
 
 - [x] Inspected auth, approval, target isolation, LLM boundary, and existing tests
 - [x] Approval fail-closed when `authentication_available=false` (no invented approver)

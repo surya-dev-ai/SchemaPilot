@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { beginLogin, endSession, formatApiError, getAuthSession, getHealth, setCsrfToken } from "./api/client";
+import { beginLogin, demoLogin, endSession, formatApiError, getAuthSession, getHealth, setCsrfToken } from "./api/client";
 import type { AuthSession, HealthResponse } from "./api/types";
 import { MigrationView } from "./views/MigrationView";
 import { SettingsView } from "./views/SettingsView";
@@ -30,6 +30,10 @@ export function App() {
   const [auth, setAuth] = useState<AuthSession | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
+  const [demoUsername, setDemoUsername] = useState("demo");
+  const [demoPassword, setDemoPassword] = useState("");
+  const [demoLoginBusy, setDemoLoginBusy] = useState(false);
+  const [demoLoginError, setDemoLoginError] = useState<string | null>(null);
 
   useEffect(() => {
     const onHash = () => setView(parseHash());
@@ -75,6 +79,58 @@ export function App() {
     return <main className="auth-gate"><section className="panel" role="status">Checking your session…</section></main>;
   }
   if (auth.enabled && !auth.authenticated) {
+    if (auth.mode === "demo") {
+      return (
+        <main className="auth-gate">
+          <section className="panel auth-panel">
+            <span className="brand-mark" aria-hidden="true">S</span>
+            <p className="eyebrow">SchemaPilot</p>
+            <h1>Sign in to your workspace</h1>
+            <p className="page-description">Use the fixed local demo account configured for this environment. This is not an organization identity provider.</p>
+            <form
+              className="auth-demo-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setDemoLoginBusy(true);
+                setDemoLoginError(null);
+                void demoLogin(demoUsername, demoPassword)
+                  .then((next) => {
+                    setAuth(next);
+                    setCsrfToken(next.csrf_token);
+                  })
+                  .catch((error: unknown) => setDemoLoginError(formatApiError(error)))
+                  .finally(() => setDemoLoginBusy(false));
+              }}
+            >
+              <label>
+                Username
+                <input
+                  name="username"
+                  autoComplete="username"
+                  value={demoUsername}
+                  onChange={(event) => setDemoUsername(event.target.value)}
+                  required
+                />
+              </label>
+              <label>
+                Password
+                <input
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={demoPassword}
+                  onChange={(event) => setDemoPassword(event.target.value)}
+                  required
+                />
+              </label>
+              {demoLoginError ? <p className="banner banner-warn" role="alert">{demoLoginError}</p> : null}
+              <button type="submit" disabled={demoLoginBusy}>{demoLoginBusy ? "Signing in…" : "Sign in with demo account"}</button>
+            </form>
+            <p className="field-hint">Local-only placeholders from backend/.env. Do not use real secrets. Demo authentication does not authorize target apply.</p>
+          </section>
+        </main>
+      );
+    }
     return <main className="auth-gate"><section className="panel auth-panel"><span className="brand-mark" aria-hidden="true">S</span><p className="eyebrow">SchemaPilot</p><h1>Sign in to your workspace</h1><p className="page-description">Use your organization’s identity provider to access shared and private migration workspaces.</p><button type="button" onClick={beginLogin}>Continue with organization account</button><p className="field-hint">Accounts and group membership are managed by your OIDC identity provider.</p></section></main>;
   }
 

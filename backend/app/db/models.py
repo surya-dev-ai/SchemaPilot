@@ -4,6 +4,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -103,6 +104,42 @@ class ApprovalRecord(Base):
     )
 
 
+class WorkflowReviewDecision(Base):
+    """One immutable, target-independent review decision per workflow."""
+
+    __tablename__ = "workflow_review_decisions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("migration_workflows.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    migration_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)
+    artifact_checksum: Mapped[str] = mapped_column(String(80), nullable=False)
+    report_checksum: Mapped[str] = mapped_column(String(80), nullable=False)
+    evidence_fingerprint: Mapped[str] = mapped_column(String(80), nullable=False)
+    reviewer_identity: Mapped[str] = mapped_column(String(512), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("workflow_id", name="uq_review_decision_workflow"),
+        CheckConstraint("decision IN ('approved', 'rejected')", name="ck_review_decision_value"),
+        CheckConstraint(
+            "(decision = 'rejected' AND reason IS NOT NULL AND length(trim(reason)) > 0) "
+            "OR (decision = 'approved' AND reason IS NULL)",
+            name="ck_review_decision_reason",
+        ),
+        Index("ix_review_decisions_reviewer_created", "reviewer_identity", "created_at"),
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 
@@ -122,3 +159,19 @@ class AuditEvent(Base):
     )
 
     workflow: Mapped[MigrationWorkflow | None] = relationship(back_populates="audit_events")
+
+
+class Phase10IProbeWorkflow(Base):
+    """Disposable-only persistence record for the private-container milestone."""
+
+    __tablename__ = "phase10i_probe_workflows"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    owner_identity: Mapped[str] = mapped_column(String(512), nullable=False, index=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )

@@ -22,6 +22,7 @@ export type HealthResponse = {
 export type AuthSession = {
   enabled: boolean;
   authenticated: boolean;
+  mode: "off" | "demo" | "oidc";
   can_access_team_workspace: boolean;
   user: { email: string | null; display_name: string | null; roles: string[] } | null;
   csrf_token: string | null;
@@ -358,7 +359,7 @@ export type WorkflowSummary = {
   artifact_checksum: string;
   schema_fingerprint: string;
   visibility: "shared" | "private";
-  state: "report_ready" | "approval_recorded" | "blocked";
+  state: "report_ready" | "approval_recorded" | "approved_for_target_setup" | "rejected" | "blocked";
   eligible_for_review: boolean;
   report_stale: boolean;
   rollback_status: RollbackStatus;
@@ -395,7 +396,7 @@ export type WorkflowDetail = {
   artifact_applied: false;
   schema_fingerprint: string;
   visibility: "shared" | "private";
-  state: "report_ready" | "approval_recorded" | "blocked";
+  state: "report_ready" | "approval_recorded" | "approved_for_target_setup" | "rejected" | "blocked";
   report_checksum: string;
   evidence_fingerprint: string;
   report_stale: boolean;
@@ -407,6 +408,28 @@ export type WorkflowDetail = {
   audit_events: AuditEventSummary[];
   created_at: string;
   updated_at: string;
+};
+
+export type WorkflowPackage = {
+  workflow_id: string;
+  migration_id: string;
+  artifact_id: string;
+  artifact_checksum: string;
+  report_checksum: string;
+  artifact_verified: true;
+  summary: string;
+  upgrade_sql: string;
+  downgrade_sql: string;
+  alembic_source: string;
+  reversibility: string;
+  operation_reversibility: {
+    operation_id: string;
+    kind: string;
+    reversibility: string;
+    upgrade_effect: string;
+    downgrade_effect: string;
+    data_loss_on_downgrade: boolean;
+  }[];
 };
 
 export type ApiErrorBody = {

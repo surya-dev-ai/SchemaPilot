@@ -12,6 +12,7 @@ import type {
   SchemaSnapshot,
   SourceListResponse,
   WorkflowDetail,
+  WorkflowPackage,
   WorkflowSummary,
 } from "./types";
 import { ApiError, type ApiErrorBody } from "./types";
@@ -68,6 +69,15 @@ export function getAuthSession(signal?: AbortSignal): Promise<AuthSession> {
 
 export function beginLogin(): void {
   window.location.assign("/api/v1/auth/login");
+}
+
+export async function demoLogin(username: string, password: string): Promise<AuthSession> {
+  const session = await requestJson<AuthSession>("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+  setCsrfToken(session.csrf_token);
+  return session;
 }
 
 export async function endSession(): Promise<AuthSession> {
@@ -196,6 +206,16 @@ export function getWorkflow(workflowId: string, signal?: AbortSignal): Promise<W
   return requestJson<WorkflowDetail>(`/api/v1/workflows/${workflowId}`, { signal });
 }
 
+export function getWorkflowPackage(
+  workflowId: string,
+  signal?: AbortSignal,
+): Promise<WorkflowPackage> {
+  return requestJson<WorkflowPackage>(
+    `/api/v1/workflows/${encodeURIComponent(workflowId)}/package`,
+    { signal },
+  );
+}
+
 export function createApproval(
   workflowId: string,
   targetIdentity: string,
@@ -205,6 +225,51 @@ export function createApproval(
     method: "POST",
     body: JSON.stringify({ target_identity: targetIdentity, confirm }),
   });
+}
+
+export type ReviewDecisionPayload = {
+  decision: "approved" | "rejected";
+  confirm: boolean;
+  artifact_checksum: string;
+  report_checksum: string;
+  evidence_fingerprint: string;
+  reason?: string;
+};
+
+export type ReviewDecisionResponse = {
+  id: string;
+  workflow_id: string;
+  migration_id: string;
+  decision: "approved" | "rejected";
+  artifact_checksum: string;
+  report_checksum: string;
+  evidence_fingerprint: string;
+  reviewer_identity: string;
+  reason: string | null;
+  workflow_state: "approved_for_target_setup" | "rejected";
+  created_at: string;
+};
+
+export function submitReviewDecision(
+  workflowId: string,
+  payload: ReviewDecisionPayload,
+): Promise<ReviewDecisionResponse> {
+  const reason = payload.reason?.trim();
+  if (payload.decision === "rejected" && !reason) {
+    throw new Error("A non-empty rejection reason is required.");
+  }
+  const body = {
+    decision: payload.decision,
+    confirm: payload.confirm,
+    artifact_checksum: payload.artifact_checksum,
+    report_checksum: payload.report_checksum,
+    evidence_fingerprint: payload.evidence_fingerprint,
+    ...(payload.decision === "rejected" ? { reason } : {}),
+  };
+  return requestJson<ReviewDecisionResponse>(
+    `/api/v1/workflows/${encodeURIComponent(workflowId)}/review-decision`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
 }
 
 export function getAudit(
@@ -225,7 +290,12 @@ export function formatApiError(error: unknown): string {
 }
 
 /** Approval stays blocked in the UI while authentication is unavailable. */
-export function approvalUiAllowed(detail: WorkflowDetail): {
+export function approvalUiAllowed(
+  detail: WorkflowDetail,
+  auth?: AuthSession | null,
+  packageVerified?: boolean,
+  terminalDecision = false,
+): {
   allowed: boolean;
   reason: string;
 } {
@@ -241,12 +311,24 @@ export function approvalUiAllowed(detail: WorkflowDetail): {
   if (detail.report.missing_evidence.length > 0) {
     return { allowed: false, reason: `Missing evidence: ${detail.report.missing_evidence[0]}` };
   }
-  return {
-    allowed: false,
-    reason:
-      "Authentication is unavailable (authentication_available=false). " +
-      "SchemaPilot will not treat a UI click as a verified human approval.",
-  };
+  if (terminalDecision || detail.state !== "report_ready") {
+    return { allowed: false, reason: "This workflow already has a terminal review state." };
+  }
+  if (packageVerified === false) {
+    return { allowed: false, reason: "The saved migration package has not passed integrity verification." };
+  }
+  if (auth?.enabled && auth.authenticated && auth.user?.roles.some((role) => ["approver", "admin"].includes(role.toLowerCase()))) {
+    return { allowed: true, reason: "The package is eligible for an authenticated Approver decision." };
+  }
+  if (!auth?.enabled || !auth.authenticated) {
+    return {
+      allowed: false,
+      reason: auth === undefined
+        ? "Authentication is unavailable (authentication_available=false). SchemaPilot will not treat a UI click as a verified human approval."
+        : "A configured authenticated Approver session is required to record a human decision.",
+    };
+  }
+  return { allowed: false, reason: "The authenticated user does not have the Approver role." };
 }
 
 export function rollbackLabel(status: string): string {

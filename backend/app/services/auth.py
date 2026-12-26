@@ -1,9 +1,10 @@
-"""OIDC identity, application-session, CSRF, and role helpers."""
+"""Identity, application-session, CSRF, and role helpers (OIDC and fixed demo)."""
 
 from __future__ import annotations
 
 import hmac
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -20,7 +21,7 @@ class AuthenticationError(Exception):
 
 @dataclass(frozen=True)
 class AuthenticatedPrincipal:
-    """A verified OIDC identity. Never infer this from a request body."""
+    """A verified session identity. Never infer this from a request body."""
 
     identity: str
     scheme: str
@@ -31,7 +32,7 @@ class AuthenticatedPrincipal:
 
 
 def authentication_is_available(settings: Settings) -> bool:
-    """The app advertises auth only when OIDC is required and fully configured."""
+    """The app advertises auth only when a provider is required and fully configured."""
 
     return bool(settings.authentication_available)
 
@@ -44,6 +45,12 @@ def principal_from_request(request: Request) -> AuthenticatedPrincipal | None:
         return None
     identity = session_user.get("identity")
     if not isinstance(identity, str) or not identity.strip():
+        return None
+    raw_scheme = session_user.get("scheme", "oidc")
+    if not isinstance(raw_scheme, str):
+        return None
+    scheme = raw_scheme.strip().casefold()
+    if scheme not in {"oidc", "demo"}:
         return None
     raw_roles = session_user.get("roles", [])
     roles = (
@@ -59,12 +66,66 @@ def principal_from_request(request: Request) -> AuthenticatedPrincipal | None:
     )
     return AuthenticatedPrincipal(
         identity=identity,
-        scheme="oidc",
+        scheme=scheme,
         email=_optional_text(session_user.get("email")),
         display_name=_optional_text(session_user.get("name")),
         roles=roles,
         groups=groups,
     )
+
+
+def demo_principal_from_settings(settings: Settings) -> AuthenticatedPrincipal:
+    """Build the fixed demo principal from trusted local configuration."""
+
+    username = (settings.auth_demo_username or "").strip()
+    roles = tuple(sorted(_csv_roles(settings.auth_demo_roles)))
+    groups = tuple(sorted(_csv_roles(settings.auth_team_groups)))
+    display = (settings.auth_demo_display_name or "Demo User").strip()[:256] or "Demo User"
+    return AuthenticatedPrincipal(
+        identity=f"demo|{username}"[:512],
+        scheme="demo",
+        email=None,
+        display_name=display,
+        roles=roles,
+        groups=groups,
+    )
+
+
+def verify_demo_credentials(settings: Settings, username: str, password: str) -> bool:
+    """Constant-time check against the configured fixed demo account."""
+
+    expected_user = (settings.auth_demo_username or "").strip()
+    expected_password = _demo_password(settings)
+    if not expected_user or not expected_password:
+        return False
+    user_ok = hmac.compare_digest(username.strip(), expected_user)
+    password_ok = hmac.compare_digest(password, expected_password)
+    return bool(user_ok and password_ok)
+
+
+def session_user_payload(principal: AuthenticatedPrincipal) -> dict[str, Any]:
+    """Minimal session payload. Access tokens are never stored."""
+
+    return {
+        "identity": principal.identity[:512],
+        "scheme": principal.scheme,
+        "email": principal.email,
+        "name": principal.display_name,
+        "roles": list(principal.roles)[:50],
+        "groups": list(principal.groups)[:100],
+    }
+
+
+def _demo_password(settings: Settings) -> str:
+    if settings.auth_demo_password_file and settings.auth_demo_password_file.strip():
+        try:
+            value = Path(settings.auth_demo_password_file).read_text(encoding="ascii")
+        except (OSError, UnicodeError):
+            return ""
+        if not value or "\n" in value or "\r" in value or len(value) > 1024:
+            return ""
+        return value
+    return (settings.auth_demo_password or "").strip()
 
 
 def require_api_principal(request: Request) -> AuthenticatedPrincipal | None:

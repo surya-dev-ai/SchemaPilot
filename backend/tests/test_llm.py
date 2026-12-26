@@ -28,6 +28,7 @@ from app.services.llm.provider import (
     AzureOpenAIProvider,
     CallableProvider,
     LlmProviderError,
+    NvidiaProvider,
     OpenAICompatibleProvider,
     build_provider,
     parse_provider_json,
@@ -309,6 +310,50 @@ def test_azure_openai_rejects_non_v1_or_non_azure_endpoint() -> None:
         llm_provider="azure_openai",
     )
     with pytest.raises(LlmProviderError, match="Azure OpenAI requires"):
+        build_provider(settings)
+
+
+def test_nvidia_uses_bearer_auth_and_accepts_full_chat_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[Request] = []
+    envelope = {"choices": [{"message": {"content": json.dumps(_valid_payload())}}]}
+
+    def fake_urlopen(request: Request, timeout: float):
+        del timeout
+        captured.append(request)
+        return nullcontext(BytesIO(json.dumps(envelope).encode()))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    settings = Settings(
+        llm_enabled=True,
+        llm_api_key="nvapi-test-key",
+        llm_api_base="https://integrate.api.nvidia.com/v1/chat/completions",
+        llm_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        llm_provider="nvidia",
+    )
+
+    provider = build_provider(settings)
+    assert isinstance(provider, NvidiaProvider)
+    result = provider.interpret("Add a nullable nickname column to users", _snapshot())
+
+    assert result.provider_name == "nvidia"
+    assert captured[0].full_url == "https://integrate.api.nvidia.com/v1/chat/completions"
+    assert captured[0].get_header("Authorization") == "Bearer nvapi-test-key"
+    sent_body = json.loads(captured[0].data or b"{}")
+    assert sent_body["model"] == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+    assert sent_body["max_tokens"] == 2048
+    assert sent_body["response_format"] == {"type": "json_object"}
+
+
+def test_nvidia_rejects_non_nvidia_endpoint() -> None:
+    settings = Settings(
+        llm_enabled=True,
+        llm_api_key="nvapi-test-key",
+        llm_api_base="https://api.openai.com/v1",
+        llm_provider="nvidia",
+    )
+    with pytest.raises(LlmProviderError, match="NVIDIA requires"):
         build_provider(settings)
 
 

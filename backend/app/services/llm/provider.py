@@ -149,15 +149,7 @@ class OpenAICompatibleProvider:
         if not self._api_key:
             raise LlmProviderError("not_configured", "LLM API key is not configured.")
         context = build_schema_context(snapshot)
-        body = {
-            "model": self._model,
-            "temperature": 0,
-            "response_format": _structured_response_format(),
-            "messages": [
-                {"role": "system", "content": system_prompt()},
-                {"role": "user", "content": user_prompt(request_text, context)},
-            ],
-        }
+        body = self._completion_body(request_text, context)
         try:
             raw = self._post_completion(body)
         except _StructuredOutputRejected:
@@ -171,6 +163,17 @@ class OpenAICompatibleProvider:
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
             raise LlmProviderError("malformed", "Provider envelope was malformed.") from exc
         return LlmProviderResult(payload=parse_provider_json(content), provider_name=self.name)
+
+    def _completion_body(self, request_text: str, context: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "model": self._model,
+            "temperature": 0,
+            "response_format": _structured_response_format(),
+            "messages": [
+                {"role": "system", "content": system_prompt()},
+                {"role": "user", "content": user_prompt(request_text, context)},
+            ],
+        }
 
     def _post_completion(self, body: dict[str, Any]) -> str:
         payload = json.dumps(body).encode("utf-8")
@@ -232,6 +235,49 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
                 "Azure OpenAI requires an HTTPS Azure v1 endpoint ending in /openai/v1.",
             )
         super().__init__(settings)
+
+
+class NvidiaProvider(OpenAICompatibleProvider):
+    """NVIDIA NIM OpenAI-compatible chat completions (Bearer auth)."""
+
+    name = "nvidia"
+
+    def __init__(self, settings: Settings) -> None:
+        base_url = _normalize_nvidia_api_base(settings.llm_api_base)
+        parsed = urlparse(base_url)
+        host = (parsed.hostname or "").casefold()
+        if (
+            parsed.scheme != "https"
+            or host not in {"integrate.api.nvidia.com", "api.nvcf.nvidia.com"}
+            or not parsed.path.rstrip("/").endswith("/v1")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise LlmProviderError(
+                "not_configured",
+                "NVIDIA requires an HTTPS NIM base URL ending in /v1 "
+                "(for example https://integrate.api.nvidia.com/v1).",
+            )
+        adjusted = settings.model_copy(update={"llm_api_base": base_url})
+        super().__init__(adjusted)
+
+    def _completion_body(self, request_text: str, context: dict[str, Any]) -> dict[str, Any]:
+        body = super()._completion_body(request_text, context)
+        # NIM hosted chat often requires an explicit max_tokens bound.
+        body["max_tokens"] = 2048
+        # Prefer JSON mode first; strict json_schema is not reliably supported.
+        body["response_format"] = {"type": "json_object"}
+        return body
+
+
+def _normalize_nvidia_api_base(value: str) -> str:
+    """Accept either the /v1 base or a full /v1/chat/completions URL."""
+
+    cleaned = value.strip().rstrip("/")
+    suffix = "/chat/completions"
+    if cleaned.casefold().endswith(suffix):
+        cleaned = cleaned[: -len(suffix)].rstrip("/")
+    return cleaned
 
 
 def _response_format_rejected(error: urllib.error.HTTPError) -> bool:
@@ -335,4 +381,6 @@ def build_provider(settings: Settings, override: LlmProvider | None = None) -> L
         return OpenAICompatibleProvider(settings)
     if provider_name == "azure_openai":
         return AzureOpenAIProvider(settings)
+    if provider_name in {"nvidia", "nvidia_nim"}:
+        return NvidiaProvider(settings)
     raise LlmProviderError("error", f"Unsupported LLM provider '{provider_name}'.")

@@ -1,21 +1,22 @@
 """LLM interpretation contracts. Untrusted structured data only; never SQL or secrets."""
 
-from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.planning import ClarificationTopic, ConstraintRequestKind, OperationKind
+from app.schemas.plan_kinds import (
+    ClarificationTopic,
+    ConstraintRequestKind,
+    InterpretationPath,
+    OperationKind,
+    ProviderStatus,
+)
 
-InterpretationPath = Literal["deterministic", "llm_assisted", "deterministic_fallback"]
-ProviderStatus = Literal[
-    "not_used",
-    "not_configured",
-    "disabled",
-    "ok",
-    "error",
-    "timeout",
-    "rate_limited",
-    "malformed",
+__all__ = [
+    "InterpretationPath",
+    "LlmClarificationDraft",
+    "LlmInterpretationPayload",
+    "LlmOperationDraft",
+    "LlmSuggestionSummary",
+    "ProviderStatus",
 ]
 
 

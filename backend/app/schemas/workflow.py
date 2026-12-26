@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.report import SafetyReport
 from app.schemas.rollback import RollbackStatus
@@ -10,9 +10,12 @@ from app.schemas.rollback import RollbackStatus
 WorkflowState = Literal[
     "report_ready",
     "approval_recorded",
+    "approved_for_target_setup",
+    "rejected",
     "blocked",
 ]
-ApprovalDecision = Literal["recorded", "rejected"]
+ApprovalDecision = Literal["approved", "rejected"]
+LegacyApprovalDecision = Literal["recorded", "rejected"]
 WorkflowVisibility = Literal["shared", "private"]
 
 
@@ -47,7 +50,7 @@ class ApprovalSummary(BaseModel):
     artifact_checksum: str
     report_checksum: str
     target_identity: str
-    decision: ApprovalDecision
+    decision: LegacyApprovalDecision
     authentication_available: bool
     approver_identity: str | None
     limitation: str
@@ -119,3 +122,93 @@ class ApprovalCreateRequest(BaseModel):
         if not stripped:
             raise ValueError("target_identity must not be blank")
         return stripped
+
+
+class ReviewDecisionRequest(BaseModel):
+    """Target-independent approval or rejection of a reviewed package."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: ApprovalDecision
+    confirm: bool
+    artifact_checksum: str = Field(min_length=1, max_length=80)
+    report_checksum: str = Field(min_length=1, max_length=80)
+    evidence_fingerprint: str = Field(min_length=1, max_length=80)
+    reason: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("reason")
+    @classmethod
+    def trim_reason(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+    @model_validator(mode="after")
+    def rejection_requires_reason(self) -> "ReviewDecisionRequest":
+        if self.decision == "rejected" and not self.reason:
+            raise ValueError("A non-empty reason is required to reject a workflow.")
+        if self.decision == "approved" and self.reason is not None:
+            raise ValueError("An approval must not include a rejection reason.")
+        return self
+
+
+class ReviewDecisionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    workflow_id: str
+    migration_id: str
+    decision: ApprovalDecision
+    artifact_checksum: str
+    report_checksum: str
+    evidence_fingerprint: str
+    reviewer_identity: str
+    reason: str | None
+    workflow_state: Literal["approved_for_target_setup", "rejected"]
+    created_at: str
+
+
+class TargetExecutionPreflightResponse(BaseModel):
+    """A preflight result only; it never means target SQL was applied."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_id: str
+    preflight_status: Literal["satisfied", "blocked"]
+    rejection_code: str | None
+    blocked_categories: list[str]
+    target_execution_enabled: bool
+    migration_applied: Literal[False] = False
+    execution_performed: Literal[False] = False
+
+
+class TargetExecutionResponse(BaseModel):
+    """Sanitised result of a controlled migration execution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_id: str
+    migration_id: str
+    status: Literal["succeeded"]
+    changed_operations: int
+    ledger_id: int
+    backup_id: str
+    migration_applied: Literal[True] = True
+    execution_performed: Literal[True] = True
+
+
+class WorkflowPackageResponse(BaseModel):
+    """Checksum-verified artifact package bound to a saved workflow."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_id: str
+    migration_id: str
+    artifact_id: str
+    artifact_checksum: str
+    report_checksum: str
+    artifact_verified: Literal[True]
+    summary: str
+    upgrade_sql: str
+    downgrade_sql: str
+    alembic_source: str
+    reversibility: str
+    operation_reversibility: list[dict[str, object]]

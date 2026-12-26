@@ -1,0 +1,46 @@
+services:
+  target-db:
+    image: postgres:16-alpine
+    container_name: schemapilot-target-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: schemapilot_target
+      POSTGRES_USER: schemapilot_target_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/phase8b-secrets/target_bootstrap_password
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - type: volume
+        source: target_data
+        target: /var/lib/postgresql/data
+      - type: volume
+        source: target_secrets
+        target: /run/phase8b-secrets
+        read_only: true
+      - type: volume
+        source: target_init
+        target: /docker-entrypoint-initdb.d
+        read_only: true
+    networks:
+      - target_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  target_data:
+    external: true
+    name: schemapilot_target_data
+  target_secrets:
+    external: true
+    name: schemapilot_target_secrets
+  target_init:
+    external: true
+    name: schemapilot_target_init
+
+networks:
+  target_network:
+    external: true
+    name: schemapilot-target-net

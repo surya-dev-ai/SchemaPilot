@@ -1,7 +1,7 @@
-"""Target execution gate. Target apply stays disabled in Phase 12.
+"""Target execution policy checks shared by preflight and controlled execution.
 
-This module documents the mandatory preflight. It does not apply SQL and has no
-API route. Callers must fail closed when any required condition is missing.
+This module does not execute SQL. The separate Phase 10I orchestration service
+uses this gate before invoking the restricted PostgreSQL execution function.
 """
 
 from __future__ import annotations
@@ -9,7 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.core.config import Settings
-from app.services.auth import AuthenticatedPrincipal, authentication_is_available
+from app.services.auth import (
+    AuthenticatedPrincipal,
+    authentication_is_available,
+    has_configured_role,
+)
 
 
 class TargetExecutionRejected(Exception):
@@ -39,16 +43,22 @@ class TargetExecutionPreflight:
     approval_report_checksum: str | None
     authentication_available: bool
     principal: AuthenticatedPrincipal | None
+    downgrade_verified: bool = False
+    checkpoint_recovery_verified: bool = False
+    # Phase 10K: ready | not_ready | not_checked. Default not_checked so
+    # evidence-only HTTP preflight (no target connection) stays informational.
+    bookstore_ownership_status: str = "not_checked"
+    bookstore_ownership_detail: str | None = None
 
 
 def assert_target_execution_allowed(
     settings: Settings,
     preflight: TargetExecutionPreflight,
 ) -> None:
-    """Refuse target execution unless every required gate passes.
+    """Require execution to be enabled and every preflight condition to pass.
 
-    Phase 12 keeps target execution disabled by default. Even when the flag is
-    flipped, authentication and live evidence gates still fail closed.
+    This gate still does not execute SQL; callers must provide a separate,
+    explicitly authorized execution implementation.
     """
 
     if not settings.target_execution_enabled:
@@ -56,10 +66,36 @@ def assert_target_execution_allowed(
             "target_execution_disabled",
             "Target execution is disabled. SCHEMAPILOT_TARGET_EXECUTION_ENABLED remains false.",
         )
-    if not authentication_is_available(settings) or preflight.principal is None:
+    assert_target_execution_preconditions(settings, preflight)
+    # Fail-closed for enabled execution: bookstore must already be owned by
+    # schemapilot_execution_owner. Evidence-only preflight leaves this
+    # not_checked and uses assert_target_execution_preconditions instead.
+    if preflight.bookstore_ownership_status != "ready":
+        detail = preflight.bookstore_ownership_detail or (
+            "bookstore ownership readiness is required before enabled target execution"
+        )
+        raise TargetExecutionRejected("bookstore_ownership_not_ready", detail)
+
+
+def assert_target_execution_preconditions(
+    settings: Settings,
+    preflight: TargetExecutionPreflight,
+) -> None:
+    """Evaluate evidence and approval gates without enabling execution."""
+
+    if (
+        not authentication_is_available(settings)
+        or preflight.principal is None
+        or preflight.principal.scheme.casefold() != "oidc"
+    ):
         raise TargetExecutionRejected(
             "authentication_unavailable",
             "Target execution requires a verified authenticated approver.",
+        )
+    if not has_configured_role(settings, preflight.principal, "approver"):
+        raise TargetExecutionRejected(
+            "approver_required",
+            "Target execution preflight requires a configured approver or admin role.",
         )
     if not settings.database_configured(settings.target_database_url):
         raise TargetExecutionRejected(
@@ -95,6 +131,16 @@ def assert_target_execution_allowed(
             "rollback_not_verified",
             "Rollback evidence must be exact_restoration or partial_restoration.",
         )
+    if not preflight.downgrade_verified:
+        raise TargetExecutionRejected(
+            "rollback_not_verified",
+            "Persisted downgrade evidence is missing, incomplete, or inconsistent.",
+        )
+    if not preflight.checkpoint_recovery_verified:
+        raise TargetExecutionRejected(
+            "snapshot_recovery_not_verified",
+            "Persisted sandbox checkpoint recovery evidence is missing or inconsistent.",
+        )
     if not preflight.sandbox_upgrade_passed:
         raise TargetExecutionRejected(
             "sandbox_evidence_missing",
@@ -120,8 +166,3 @@ def assert_target_execution_allowed(
             "report_checksum_mismatch",
             "Approval is not bound to this report checksum.",
         )
-    # Phase 12 never reaches a successful allow: authentication stays unavailable.
-    raise TargetExecutionRejected(
-        "target_execution_not_implemented",
-        "Target execution is not implemented. Preflight refused to touch any target.",
-    )

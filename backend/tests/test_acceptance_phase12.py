@@ -32,6 +32,7 @@ from app.services.workflow_store import (
 )
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+
 from tests.test_llm import _snapshot, _valid_payload
 from tests.test_workflow_store import _artifact, _eligible_bundle, _settings
 
@@ -50,12 +51,16 @@ def _preflight(**overrides: object) -> TargetExecutionPreflight:
         "missing_evidence": (),
         "not_run_checks": (),
         "sandbox_upgrade_passed": True,
+        "downgrade_verified": True,
+        "checkpoint_recovery_verified": True,
         "approval_present": True,
         "approval_target_identity": "staging-target",
         "approval_artifact_checksum": "sha256:artifact",
         "approval_report_checksum": "sha256:report",
         "authentication_available": False,
         "principal": None,
+        "bookstore_ownership_status": "ready",
+        "bookstore_ownership_detail": None,
     }
     values.update(overrides)
     return TargetExecutionPreflight(**values)  # type: ignore[arg-type]
@@ -113,7 +118,11 @@ def test_preflight_blocks_not_verified_stale_wrong_target_and_missing_sandbox() 
         sandbox_database_url="postgresql+psycopg://sandbox:local@127.0.0.1:5433/schemapilot_sandbox",
         demo_database_url="postgresql+psycopg://demo:local@127.0.0.1:5434/schemapilot_bookstore",
     )
-    principal = AuthenticatedPrincipal("reviewer@example.test", "test")
+    principal = AuthenticatedPrincipal(
+        "reviewer@example.test",
+        "oidc",
+        roles=("approver",),
+    )
     cases = [
         (_preflight(principal=principal, rollback_status="not_verified"), "rollback_not_verified"),
         (_preflight(principal=principal, report_stale=True), "stale_or_ineligible"),
@@ -150,7 +159,7 @@ def test_preflight_blocks_not_verified_stale_wrong_target_and_missing_sandbox() 
         assert exc.value.code == code
 
 
-def test_preflight_never_allows_execution_in_phase_12() -> None:
+def test_preflight_passes_without_executing_database_work() -> None:
     settings = Settings.model_construct(
         target_execution_enabled=True,
         authentication_available=True,
@@ -159,12 +168,15 @@ def test_preflight_never_allows_execution_in_phase_12() -> None:
         sandbox_database_url="postgresql+psycopg://sandbox:local@127.0.0.1:5433/schemapilot_sandbox",
         demo_database_url="postgresql+psycopg://demo:local@127.0.0.1:5434/schemapilot_bookstore",
     )
-    with pytest.raises(TargetExecutionRejected) as exc:
-        assert_target_execution_allowed(
-            settings,
-            _preflight(principal=AuthenticatedPrincipal("reviewer@example.test", "test")),
-        )
-    assert exc.value.code == "target_execution_not_implemented"
+    principal = AuthenticatedPrincipal(
+        "reviewer@example.test",
+        "oidc",
+        roles=("approver",),
+    )
+    assert assert_target_execution_allowed(
+        settings,
+        _preflight(principal=principal),
+    ) is None
 
 
 def test_authentication_rejects_request_body_usernames() -> None:
@@ -193,6 +205,50 @@ def test_approval_route_rejects_when_authentication_unavailable(tmp_path: Path) 
             engine=engine,
         )
     assert exc.value.code == "authentication_unavailable"
+
+
+def test_demo_principal_can_record_approval_when_auth_available(tmp_path: Path) -> None:
+    """Demo scheme principals bind approvals; they do not invent approvals when auth is off."""
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'meta.db'}")
+    create_tables(engine)
+    auth_settings = _settings(authentication_available=True)
+    owner = AuthenticatedPrincipal(
+        "demo|engineer",
+        "demo",
+        roles=("engineer",),
+        groups=("team",),
+    )
+    approver = AuthenticatedPrincipal(
+        "demo|approver",
+        "demo",
+        roles=("approver",),
+        display_name="Demo Approver",
+        groups=("team",),
+    )
+    proposal, assessment, report, rollback = _eligible_bundle()
+    detail = persist_workflow(
+        auth_settings,
+        proposal=proposal,
+        assessment=assessment,
+        report=report,
+        rollback=rollback,
+        principal=owner,
+        visibility="shared",
+        engine=engine,
+    )
+    approval = record_approval(
+        auth_settings,
+        detail.id,
+        ApprovalCreateRequest(target_identity="staging-target", confirm=True),
+        expected_artifact_checksum=detail.artifact_checksum,
+        expected_report_checksum=detail.report_checksum,
+        principal=approver,
+        engine=engine,
+    )
+    assert approval.decision == "recorded"
+    assert approval.approver_identity == "demo|approver"
+    assert approval.authentication_available is True
 
 
 def test_safe_additive_plan_remains_deterministic() -> None:

@@ -1,4 +1,4 @@
-"""OIDC session and role-gate tests. Provider interactions are mocked."""
+"""OIDC and fixed-demo session tests. Provider interactions are mocked."""
 
 from __future__ import annotations
 
@@ -13,12 +13,14 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+
 from tests.test_llm import _snapshot
 
 
 def _oidc_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "auth_required": True,
+        "auth_provider": "oidc",
         "oidc_metadata_url": "https://idp.example.test/.well-known/openid-configuration",
         "oidc_client_id": "schemapilot-client",
         "oidc_client_secret": "provider-secret-for-tests",
@@ -31,9 +33,31 @@ def _oidc_settings(**overrides: object) -> Settings:
     return Settings(**values)
 
 
+def _demo_settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "auth_required": True,
+        "auth_provider": "demo",
+        "auth_demo_username": "demo",
+        "auth_demo_password": "demo-local-only",
+        "auth_demo_display_name": "Demo User",
+        "auth_demo_roles": "admin,engineer,approver,viewer",
+        "auth_frontend_url": "http://localhost:5175",
+        "auth_session_secret": "test-only-session-secret-with-at-least-32-characters",
+        "auth_cookie_secure": False,
+        "auth_team_groups": "schemapilot-team",
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
 def test_auth_required_refuses_incomplete_oidc_configuration() -> None:
     with pytest.raises(ValidationError, match="OIDC auth requires"):
         Settings(auth_required=True)
+
+
+def test_auth_required_refuses_incomplete_demo_configuration() -> None:
+    with pytest.raises(ValidationError, match="Demo auth requires"):
+        Settings(auth_required=True, auth_provider="demo")
 
 
 def test_auth_status_does_not_claim_identity_when_authentication_is_disabled() -> None:
@@ -56,8 +80,68 @@ def test_auth_status_does_not_claim_identity_when_authentication_is_disabled() -
     response = auth_session(request)
 
     assert response.authenticated is False
+    assert response.mode == "off"
     assert response.user is None
     assert response.can_access_team_workspace is True
+
+
+def test_health_reports_authentication_available_for_demo_mode() -> None:
+    client = TestClient(create_app(_demo_settings()))
+    health = client.get("/api/v1/health")
+    me = client.get("/api/v1/auth/me")
+
+    assert health.status_code == 200
+    assert health.json()["authentication_available"] is True
+    assert me.json()["enabled"] is True
+    assert me.json()["authenticated"] is False
+    assert me.json()["mode"] == "demo"
+
+
+def test_demo_login_creates_session_and_logout_clears_it() -> None:
+    client = TestClient(create_app(_demo_settings()))
+
+    denied = client.post(
+        "/api/v1/auth/login",
+        json={"username": "demo", "password": "wrong-password"},
+    )
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"username": "demo", "password": "demo-local-only"},
+    )
+    me = client.get("/api/v1/auth/me")
+    csrf = login.json()["csrf_token"]
+    assert isinstance(csrf, str) and len(csrf) >= 32
+    sources = client.get("/api/v1/sources")
+    logout = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
+    after = client.get("/api/v1/auth/me")
+    get_login = client.get("/api/v1/auth/login")
+
+    assert denied.status_code == 401
+    assert denied.json()["detail"]["error"] == "invalid_credentials"
+    assert login.status_code == 200
+    assert login.json()["authenticated"] is True
+    assert login.json()["mode"] == "demo"
+    assert login.json()["user"]["display_name"] == "Demo User"
+    assert "admin" in login.json()["user"]["roles"]
+    assert me.json()["authenticated"] is True
+    assert sources.status_code == 200
+    assert logout.status_code == 200
+    assert logout.json()["authenticated"] is False
+    assert logout.json()["mode"] == "demo"
+    assert after.json()["authenticated"] is False
+    assert client.get("/api/v1/sources").status_code == 401
+    assert get_login.status_code == 405
+    assert get_login.json()["detail"]["error"] == "demo_login_requires_post"
+
+
+def test_oidc_mode_rejects_demo_login_route() -> None:
+    client = TestClient(create_app(_oidc_settings()))
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"username": "demo", "password": "demo-local-only"},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"]["error"] == "demo_authentication_disabled"
 
 
 def test_auth_routes_and_protected_api_require_oidc_session() -> None:
@@ -69,6 +153,7 @@ def test_auth_routes_and_protected_api_require_oidc_session() -> None:
     assert session.status_code == 200
     assert session.json()["enabled"] is True
     assert session.json()["authenticated"] is False
+    assert session.json()["mode"] == "oidc"
     assert protected.status_code == 401
     assert protected.json()["detail"]["error"] == "authentication_required"
     assert client.get("/docs").status_code == 404

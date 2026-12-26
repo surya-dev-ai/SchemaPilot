@@ -60,3 +60,47 @@ def test_migrations_accept_a_distinct_app_database() -> None:
     settings = _settings(allow_app_migrations=True)
     assert resolve_app_database_url(settings) == settings.app_database_url
     assert require_app_migration_database(settings) == settings.app_database_url
+
+
+def test_app_engine_loads_password_from_file_without_url_credentials(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db import session
+
+    secret = tmp_path / "app-password"
+    secret.write_text("test-only-password", encoding="ascii")
+    captured: dict[str, object] = {}
+
+    def fake_engine(url: str, **kwargs: object) -> object:
+        captured["url"] = url
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(session, "create_engine", fake_engine)
+    session.create_app_engine(
+        _settings(
+            app_database_url="postgresql+psycopg://schemapilot_app@phase10i-app-db:5432/"
+            "schemapilot_phase10i_app",
+            app_database_password_file=str(secret),
+        )
+    )
+    assert captured["connect_args"] == {"password": "test-only-password"}
+    assert "test-only-password" not in str(captured["url"])
+
+
+def test_app_engine_fails_closed_for_invalid_password_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db import session
+
+    secret = tmp_path / "app-password"
+    secret.write_text("invalid\n", encoding="ascii")
+    monkeypatch.setattr(session, "create_engine", lambda *_args, **_kwargs: pytest.fail())
+    with pytest.raises(RuntimeError, match="credentials are unavailable"):
+        session.create_app_engine(
+            _settings(
+                app_database_url="postgresql+psycopg://schemapilot_app@phase10i-app-db:5432/"
+                "schemapilot_phase10i_app",
+                app_database_password_file=str(secret),
+            )
+        )

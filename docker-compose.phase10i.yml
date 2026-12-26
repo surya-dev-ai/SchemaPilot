@@ -1,0 +1,316 @@
+services:
+  app-db:
+    image: ${PHASE10I_POSTGRES_IMAGE:?approved immutable PG16 image is required}
+    environment:
+      POSTGRES_DB: schemapilot_phase10i_app
+      POSTGRES_USER: schemapilot_app
+      POSTGRES_PASSWORD_FILE: /run/secrets/app_database_password
+    secrets:
+      - app_database_password
+    volumes:
+      - app_data:/var/lib/postgresql/data
+    networks:
+      app-db:
+        aliases:
+          - phase10i-app-db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U schemapilot_app -d schemapilot_phase10i_app"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  target-db:
+    image: ${PHASE10I_POSTGRES_IMAGE:?approved immutable PG16 image is required}
+    environment:
+      POSTGRES_DB: schemapilot_phase10i_target
+      POSTGRES_USER: schemapilot_phase10i_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/secrets/target_bootstrap_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets:
+      - target_bootstrap_password
+      - target_inspector_password
+      - target_identity_marker
+    volumes:
+      - target_data:/var/lib/postgresql/data
+      - ./docker/phase10i/target-init.sql:/docker-entrypoint-initdb.d/10-phase10i-init.sql:ro
+    networks:
+      target:
+        aliases:
+          - phase10i-target
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U schemapilot_phase10i_bootstrap -d schemapilot_phase10i_target
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  oidc:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.phase10i
+    command:
+      - uvicorn
+      - app.phase10i_oidc:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "9000"
+      - --no-access-log
+    environment:
+      SCHEMAPILOT_PHASE10I_OIDC_SECRET_FILE: /run/secrets/oidc_client_secret
+    secrets:
+      - oidc_client_secret
+    networks:
+      api-test:
+        aliases:
+          - phase10i-oidc
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/.well-known/openid-configuration', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  backup-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.backup_worker
+    environment:
+      PHASE10I_TARGET_HOST: phase10i-target
+      PHASE10I_TARGET_PORT: "5432"
+      PHASE10I_TARGET_DB: schemapilot_phase10i_target
+      PHASE10I_TARGET_BACKUP_USER: schemapilot_target_backup
+      PHASE10I_BACKUP_SECRET_FILE: /run/secrets/target_backup_password
+      PHASE10I_WORKER_PORT: "9100"
+    secrets:
+      - target_backup_password
+    networks:
+      target: {}
+      backup-control:
+        aliases:
+          - phase10i-backup-worker
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  restore-db:
+    image: ${PHASE10I_POSTGRES_IMAGE:?approved immutable PG16 image is required}
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/restore_bootstrap_password
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256
+    secrets:
+      - restore_bootstrap_password
+      - restore_password
+    volumes:
+      - restore_data:/var/lib/postgresql/data
+      - restore_socket:/var/run/postgresql
+      - ./docker/phase10i/restore-init.sql:/docker-entrypoint-initdb.d/10-restore-init.sql:ro
+    network_mode: "none"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres -t 2"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  restore-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.restore_worker
+    environment:
+      PHASE10I_RESTORE_SECRET_FILE: /run/secrets/restore_password
+      PHASE10I_BOOTSTRAP_SECRET_FILE: /run/secrets/restore_bootstrap_password
+      PHASE10I_WORKER_PORT: "9200"
+    secrets:
+      - restore_password
+      - restore_bootstrap_password
+    volumes:
+      - restore_socket:/var/run/postgresql
+    networks:
+      restore-control:
+        aliases:
+          - phase10i-restore-worker
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      restore-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9200/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.phase10i
+    command:
+      - sh
+      - -c
+      - python -m app.phase10i_init_db && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log
+    environment:
+      SCHEMAPILOT_APP_NAME: SchemaPilot Phase 10I Integration
+      SCHEMAPILOT_APP_DATABASE_URL: postgresql+psycopg://schemapilot_app@phase10i-app-db:5432/schemapilot_phase10i_app
+      SCHEMAPILOT_APP_DATABASE_PASSWORD_FILE: /run/secrets/app_database_password
+      SCHEMAPILOT_TARGET_DATABASE_URL: postgresql+psycopg://schemapilot_target_inspector@phase10i-target:5432/schemapilot_phase10i_target
+      SCHEMAPILOT_TARGET_INSPECTION_ENABLED: "true"
+      SCHEMAPILOT_TARGET_INSPECTION_PRIVATE_HOST: phase10i-target
+      SCHEMAPILOT_TARGET_INSPECTOR_PASSWORD_FILE: /run/secrets/target_inspector_password
+      SCHEMAPILOT_TARGET_EXPECTED_IDENTITY_FILE: /run/secrets/target_identity
+      SCHEMAPILOT_TARGET_EXPECTED_DATABASE_NAME: schemapilot_phase10i_target
+      SCHEMAPILOT_TARGET_EXPECTED_INSPECTOR_ROLE: schemapilot_target_inspector
+      SCHEMAPILOT_TARGET_EXPECTED_PORT: "5432"
+      SCHEMAPILOT_TARGET_EXPECTED_LOGICAL_NAME: schemapilot_phase10i_target
+      SCHEMAPILOT_TARGET_EXECUTION_ENABLED: "false"
+      SCHEMAPILOT_ALLOW_APP_MIGRATIONS: "false"
+      SCHEMAPILOT_PHASE10I_INTEGRATION_TEST: "true"
+      SCHEMAPILOT_AUTH_REQUIRED: "true"
+      SCHEMAPILOT_OIDC_METADATA_URL: http://phase10i-oidc:9000/.well-known/openid-configuration
+      SCHEMAPILOT_OIDC_CLIENT_ID: phase10i-private-integration
+      SCHEMAPILOT_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      SCHEMAPILOT_OIDC_REDIRECT_URI: http://phase10i-api:8000/api/v1/auth/callback
+      SCHEMAPILOT_AUTH_SESSION_SECRET_FILE: /run/secrets/auth_session_secret
+      SCHEMAPILOT_AUTH_COOKIE_SECURE: "false"
+      SCHEMAPILOT_AUTH_TEAM_GROUPS: phase10i-testers
+      SCHEMAPILOT_API_V1_PREFIX: /api/v1
+      PHASE10I_RUN_ID: ${PHASE10I_RUN_ID:?unique run id is required}
+      SCHEMAPILOT_BACKUP_WORKER_URL: http://phase10i-backup-worker:9100
+      SCHEMAPILOT_RESTORE_WORKER_URL: http://phase10i-restore-worker:9200
+      SCHEMAPILOT_API_BACKUP_DIRECTORY: /var/lib/schemapilot/backups
+    secrets:
+      - app_database_password
+      - target_inspector_password
+      - target_identity
+      - oidc_client_secret
+      - auth_session_secret
+    volumes:
+      - api_backup_data:/var/lib/schemapilot/backups
+    networks:
+      api-test:
+        aliases:
+          - phase10i-api
+      app-db: {}
+      target: {}
+      backup-control: {}
+      restore-control: {}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      app-db:
+        condition: service_healthy
+      target-db:
+        condition: service_healthy
+      oidc:
+        condition: service_healthy
+      backup-worker:
+        condition: service_healthy
+      restore-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  test-runner:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.phase10i
+    command: ["python", "-m", "app.phase10i_runner"]
+    environment:
+      PHASE10I_RUN_ID: ${PHASE10I_RUN_ID:?unique run id is required}
+    networks:
+      - api-test
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: "no"
+
+networks:
+  api-test:
+    internal: true
+  app-db:
+    internal: true
+  target:
+    internal: true
+  backup-control:
+    internal: true
+  restore-control:
+    internal: true
+
+volumes:
+  app_data:
+  target_data:
+  restore_data:
+  restore_socket:
+  api_backup_data:
+
+secrets:
+  app_database_password:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/app_database_password-${PHASE10I_RUN_ID:?unique run id is required}
+  target_bootstrap_password:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/target_bootstrap_password-${PHASE10I_RUN_ID:?unique run id is required}
+  target_inspector_password:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/target_inspector_password-${PHASE10I_RUN_ID:?unique run id is required}
+  target_backup_password:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/target_backup_password-${PHASE10I_RUN_ID:?unique run id is required}
+  restore_password:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/restore_password-${PHASE10I_RUN_ID:?unique run id is required}
+  restore_bootstrap_password:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/restore_bootstrap_password-${PHASE10I_RUN_ID:?unique run id is required}
+  target_identity_marker:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/target_identity_marker-${PHASE10I_RUN_ID:?unique run id is required}.csv
+  target_identity:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/target_identity-${PHASE10I_RUN_ID:?unique run id is required}
+  oidc_client_secret:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/oidc_client_secret-${PHASE10I_RUN_ID:?unique run id is required}
+  auth_session_secret:
+    file: ${PHASE10I_SECRET_DIR:?protected secret directory is required}/auth_session_secret-${PHASE10I_RUN_ID:?unique run id is required}

@@ -19,24 +19,52 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     app_database_url: str | None = None
+    app_database_password_file: str | None = None
     sandbox_database_url: str | None = None
     target_database_url: str | None = None
+    target_inspection_enabled: bool = False
+    target_inspection_private_host: str | None = None
+    target_inspector_password_file: str | None = None
+    target_expected_identity_file: str | None = None
+    target_expected_database_name: str = "schemapilot_target"
+    target_expected_inspector_role: str = "schemapilot_target_inspector"
+    target_expected_port: int = 5436
+    target_expected_logical_name: str = "schemapilot_target"
     demo_database_url: str | None = None
     demo_environment: str = ""
     allow_demo_reset: bool = False
     allow_sandbox_execution: bool = False
     target_execution_enabled: bool = False
+    target_execution_database_url: str | None = None
+    target_execution_private_host: str | None = None
+    target_execution_password_file: str | None = None
+    target_execution_target_reference: str | None = None
+    target_execution_backup_runtime_file: str | None = None
+    target_execution_backup_destination: str | None = None
+    target_execution_postgres_image_reference: str | None = None
+    backup_worker_url: str | None = None
+    restore_worker_url: str | None = None
+    api_backup_directory: str | None = None
     allow_app_migrations: bool = False
-    # Computed from auth_required and complete OIDC configuration.
+    # Computed from auth_required and complete provider configuration.
     authentication_available: bool = False
     auth_required: bool = False
+    # oidc = Authorization Code IdP; demo = fixed local account (no external IdP).
+    auth_provider: str = "oidc"
     oidc_metadata_url: str | None = None
     oidc_client_id: str | None = None
     oidc_client_secret: str | None = None
+    oidc_client_secret_file: str | None = None
     oidc_redirect_uri: str | None = None
     auth_frontend_url: str = "http://127.0.0.1:5175"
     auth_session_secret: str | None = None
+    auth_session_secret_file: str | None = None
     auth_cookie_secure: bool = True
+    auth_demo_username: str | None = None
+    auth_demo_password: str | None = None
+    auth_demo_password_file: str | None = None
+    auth_demo_display_name: str = "Demo User"
+    auth_demo_roles: str = "admin,engineer,approver,viewer"
     auth_role_claim: str = "roles"
     auth_group_claim: str = "groups"
     auth_team_groups: str = ""
@@ -52,6 +80,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 20.0
     llm_fallback_to_deterministic: bool = True
     llm_provider: str = "openai_compatible"
+    phase10i_integration_test: bool = False
 
     model_config = SettingsConfigDict(
         env_prefix="SCHEMAPILOT_",
@@ -61,23 +90,73 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_auth_configuration(self) -> "Settings":
+        provider = (self.auth_provider or "oidc").strip().casefold()
+        if provider not in {"oidc", "demo"}:
+            raise ValueError("SCHEMAPILOT_AUTH_PROVIDER must be 'oidc' or 'demo'.")
+        self.auth_provider = provider
+
+        session_configured = bool(
+            (self.auth_session_secret and self.auth_session_secret.strip())
+            or (self.auth_session_secret_file and self.auth_session_secret_file.strip())
+        )
+        if self.auth_required and self.auth_session_secret and len(self.auth_session_secret) < 32:
+            raise ValueError("SCHEMAPILOT_AUTH_SESSION_SECRET must be at least 32 characters.")
+
+        if self.phase10i_integration_test and (
+            self.target_execution_enabled or self.allow_app_migrations
+        ):
+            raise ValueError("Phase 10I integration probes require execution and migrations off.")
+
+        if not self.auth_required:
+            self.authentication_available = False
+            return self
+
+        if provider == "demo":
+            demo_configured = bool(
+                self.auth_demo_username
+                and self.auth_demo_username.strip()
+                and (
+                    (self.auth_demo_password and self.auth_demo_password.strip())
+                    or (self.auth_demo_password_file and self.auth_demo_password_file.strip())
+                )
+                and session_configured
+            )
+            if not demo_configured:
+                raise ValueError(
+                    "Demo auth requires username, password (or password file), "
+                    "and a session secret."
+                )
+            self.authentication_available = True
+            return self
+
         oidc_values = (
             self.oidc_metadata_url,
             self.oidc_client_id,
-            self.oidc_client_secret,
             self.oidc_redirect_uri,
-            self.auth_session_secret,
         )
-        configured = all(value and value.strip() for value in oidc_values)
-        if self.auth_required and not configured:
+        oidc_configured = (
+            all(value and value.strip() for value in oidc_values)
+            and bool(
+                (self.oidc_client_secret and self.oidc_client_secret.strip())
+                or (self.oidc_client_secret_file and self.oidc_client_secret_file.strip())
+            )
+            and session_configured
+        )
+        if not oidc_configured:
             raise ValueError(
                 "OIDC auth requires metadata URL, client ID/secret, redirect URI, "
                 "and a session secret."
             )
-        if self.auth_required and self.auth_session_secret and len(self.auth_session_secret) < 32:
-            raise ValueError("SCHEMAPILOT_AUTH_SESSION_SECRET must be at least 32 characters.")
-        self.authentication_available = bool(self.auth_required and configured)
+        self.authentication_available = True
         return self
+
+    @property
+    def auth_mode(self) -> str:
+        """Public mode label: off, demo, or oidc."""
+
+        if not self.authentication_available:
+            return "off"
+        return self.auth_provider
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -199,8 +278,7 @@ def require_sandbox_database(settings: Settings) -> str:
     target_url = _configured_url(settings, "target_database_url")
     if not sandbox_url:
         raise UnsafeDatabaseConfigurationError(
-            "SCHEMAPILOT_SANDBOX_DATABASE_URL is required. "
-            "Refusing to use an unspecified database."
+            "SCHEMAPILOT_SANDBOX_DATABASE_URL is required. Refusing to use an unspecified database."
         )
     if app_url and sandbox_url == app_url:
         raise UnsafeDatabaseConfigurationError(

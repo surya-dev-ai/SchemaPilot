@@ -1,0 +1,15 @@
+FROM postgres:16-alpine@sha256:ac838714b7d794185a866e5a6b479b954e7d8a070568aa0acac6fe07c3070bf5
+
+RUN apk add --no-cache python3
+
+WORKDIR /app
+COPY app /app/app
+COPY pyproject.toml /app/
+
+ENV PYTHONPATH=/app \
+    PYTHONUNBUFFERED=1
+
+USER 70:70
+EXPOSE 9100
+
+CMD ["python3", "-m", "app.services.backup_worker_service"]

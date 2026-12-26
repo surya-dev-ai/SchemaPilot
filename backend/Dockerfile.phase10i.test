@@ -1,0 +1,15 @@
+# Test-only image for Phase 10I unit/mocked suites. Never used by the API or compose services.
+# Build: docker build -f Dockerfile.phase10i.test -t schemapilot-phase10i-test:<unique-tag> .
+# Run:   mount backend/tests read-only at /app/tests and use --network none.
+ARG BASE_IMAGE=schemapilot-phase10i-first-20261110-1602-a9b2c25a-test-runner:latest
+FROM ${BASE_IMAGE}
+
+USER root
+RUN pip install --no-cache-dir "pytest==9.2.0"
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
+    PYTEST_ADDOPTS="-p no:cacheprovider"
+USER 10001:10001
+# No docker socket, no secrets and no network are provided by this image.
+CMD ["python", "-m", "pytest", "-q", "/app/tests"]

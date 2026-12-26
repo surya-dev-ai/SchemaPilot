@@ -12,9 +12,13 @@ Phase 11 adds an optional server-side LLM provider that turns natural-language i
 | `SCHEMAPILOT_LLM_MODEL` | `gpt-4o-mini` | Model name (never a secret) |
 | `SCHEMAPILOT_LLM_TIMEOUT_SECONDS` | `20` | Provider timeout |
 | `SCHEMAPILOT_LLM_FALLBACK_TO_DETERMINISTIC` | `true` | Fall back when the provider fails |
-| `SCHEMAPILOT_LLM_PROVIDER` | `openai_compatible` | `openai_compatible` or `azure_openai` |
+| `SCHEMAPILOT_LLM_PROVIDER` | `openai_compatible` | `openai_compatible`, `azure_openai`, or `nvidia` |
 
-For Azure OpenAI v1, set `SCHEMAPILOT_LLM_PROVIDER=azure_openai`, use an HTTPS Azure resource endpoint ending in `/openai/v1`, and set `SCHEMAPILOT_LLM_MODEL` to the Azure deployment name. The Azure adapter sends the resource key in the `api-key` header and calls `/chat/completions`. It does not support the legacy deployment URL with `api-version`; use the v1 endpoint. Do not enable live requests with a key that has been exposed. Rotate it with Azure first, replace the value privately in `backend/.env`, then enable LLM requests.
+For NVIDIA NIM (OpenAI-compatible), set `SCHEMAPILOT_LLM_PROVIDER=nvidia`, `SCHEMAPILOT_LLM_API_BASE=https://integrate.api.nvidia.com/v1` (a full `/v1/chat/completions` URL is also accepted), `SCHEMAPILOT_LLM_MODEL` to the NIM model id, and `SCHEMAPILOT_LLM_API_KEY` to the NVIDIA API key. Auth uses `Authorization: Bearer`. Keep keys only in `backend/.env`; never commit them.
+
+Verified locally (25 December 2026): health reported `llm_provider=nvidia`, and `POST /api/v1/sources/bookstore-demo/plans` with `use_llm=true` returned `interpretation_path=llm_assisted`, `provider_status=ok`, and a deterministic-validated `add_column` proposal. No SQL was executed.
+
+For Azure OpenAI v1, set `SCHEMAPILOT_LLM_PROVIDER=azure_openai`, use an HTTPS Azure resource endpoint ending in `/openai/v1`, and set `SCHEMAPILOT_LLM_MODEL` to the Azure deployment name. The Azure adapter sends the resource key in the `api-key` header and calls `/chat/completions`.
 
 The application works without an API key. Credentials are never returned by `/api/v1/health` or stored in workflow JSON.
 

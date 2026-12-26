@@ -1,38 +1,33 @@
 """Structured migration proposals. These models do not contain executable SQL."""
 
-from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-OperationKind = Literal[
-    "add_column",
-    "add_index",
-    "rename_column",
-    "rename_table",
-    "add_constraint",
-    "destructive",
-]
-ConstraintRequestKind = Literal["unique", "not_null", "check"]
-PlanStatus = Literal["proposed", "needs_clarification", "rejected"]
-ClarificationTopic = Literal["table", "column", "data_type", "behavior", "constraint", "index"]
-ValidationCode = Literal[
-    "unknown_table",
-    "unknown_column",
-    "column_exists",
-    "table_exists",
-    "index_exists",
-    "constraint_exists",
-    "invalid_identifier",
-    "unsupported_operation",
-    "malformed_request",
-]
-
-# Imported after local Literals so interpretation can reuse OperationKind safely.
-from app.schemas.interpretation import (  # noqa: E402
+from app.schemas.interpretation import LlmSuggestionSummary
+from app.schemas.plan_kinds import (
+    ClarificationTopic,
+    ConstraintRequestKind,
     InterpretationPath,
-    LlmSuggestionSummary,
+    OperationKind,
+    PlanStatus,
     ProviderStatus,
+    ValidationCode,
 )
+
+__all__ = [
+    "Assumption",
+    "ClarificationQuestion",
+    "ClarificationTopic",
+    "ConstraintRequestKind",
+    "InterpretationPath",
+    "MigrationProposal",
+    "OperationKind",
+    "PlanCreateRequest",
+    "PlanOperation",
+    "PlanStatus",
+    "PlanValidationError",
+    "ProviderStatus",
+    "ValidationCode",
+]
 
 
 class PlanCreateRequest(BaseModel):
